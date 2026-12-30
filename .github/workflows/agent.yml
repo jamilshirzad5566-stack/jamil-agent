@@ -27,4 +27,4 @@ jobs:
           JOB_ID: ${{ github.event.client_payload.job_id }}
           TASK: ${{ github.event.client_payload.task }}
           LANG_NAME: ${{ github.event.client_payload.lang }}
-        run: python3 agent_cli.py
+        run: pip install -q --break-system-packages playwright==1.49.1 && python3 agent_cli.py
