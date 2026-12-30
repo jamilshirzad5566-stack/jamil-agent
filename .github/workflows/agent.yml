@@ -1,0 +1,30 @@
+name: JAMIL web agent
+on:
+  repository_dispatch:
+    types: [task]
+concurrency:
+  group: agent-${{ github.event.client_payload.job_id }}
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Hide keys from the log
+        run: |
+          echo "::add-mask::${{ github.event.client_payload.cf_token }}"
+          echo "::add-mask::${{ github.event.client_payload.cohere_key }}"
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install playwright==1.49.1
+      - run: python -m playwright install --with-deps chromium
+      - name: Run task
+        env:
+          CF_ACCOUNT: ${{ github.event.client_payload.cf_account }}
+          CF_TOKEN: ${{ github.event.client_payload.cf_token }}
+          COHERE_KEY: ${{ github.event.client_payload.cohere_key }}
+          JOB_ID: ${{ github.event.client_payload.job_id }}
+          TASK: ${{ github.event.client_payload.task }}
+          LANG_NAME: ${{ github.event.client_payload.lang }}
+        run: python agent_cli.py
