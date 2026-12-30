@@ -1,5 +1,5 @@
 """JAMIL Web Agent core: a small browser agent for JAMIL AI.
-Runs free on a Hugging Face Docker Space (CPU). A real headless Chromium (Playwright) is driven
+Runs free on GitHub Actions (started by the JAMIL AI app). A real headless Chromium (Playwright) is driven
 step by step by a free AI model (Cloudflare Workers AI, backup Cohere). It can search, open pages,
 click, type and read, then answer. It never pays, never enters passwords or card numbers."""
 import os, json, re, time, base64, asyncio, urllib.request, urllib.parse
@@ -9,30 +9,40 @@ APP_ORIGIN = os.environ.get("APP_ORIGIN", "https://jamilshirzad.pythonanywhere.c
 CF_ACCOUNT = os.environ.get("CF_ACCOUNT", "")
 CF_TOKEN = os.environ.get("CF_TOKEN", "")
 COHERE_KEY = os.environ.get("COHERE_KEY", "")
-MAX_STEPS = int(os.environ.get("MAX_STEPS", "12"))
+MAX_STEPS = int(os.environ.get("MAX_STEPS", "15"))
 DAILY = int(os.environ.get("AGENT_DAILY", "5"))          # tasks per user per day (free AI quota is small)
 LLMS = []
 if CF_TOKEN and CF_ACCOUNT:
-    for m in ["@cf/openai/gpt-oss-120b", "@cf/meta/llama-3.3-70b-instruct-fp8-fast"]:
+    for m in ["@cf/openai/gpt-oss-20b", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/openai/gpt-oss-120b"]:   # cheapest good model first, to stretch the free daily quota
         LLMS.append((f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT}/ai/v1/chat/completions", CF_TOKEN, m))
 if COHERE_KEY:
     LLMS.append(("https://api.cohere.ai/compatibility/v1/chat/completions", COHERE_KEY, "command-a-03-2025"))
 
 BLOCK_WORDS = ("password", "card number", "cvv", "credit card", "bank login", "پاسورډ", "رمز")
+CARD_RE = re.compile(r"(?:\d[ -]?){13,19}")
+BAD_FIELDS = ("password", "cc-number", "cc-csc", "card", "cvv", "cvc", "iban", "otp", "pin")
 
 SYSTEM = """You are JAMIL Web Agent. You control a real web browser to finish the user's task.
-Each turn you get the current page (URL, title, text, and numbered elements like [3] link "News").
+Each turn you get the current page (URL, title, text, and numbered elements like [3] input:text "Search" or [5] select "City").
 Reply with exactly ONE JSON object for the NEXT single action only, then stop. You will see the result before choosing the following action. No other text:
-{"thought": "short reason", "action": "search|goto|click|type|scroll|back|answer", "n": <element number>, "text": "...", "url": "..."}
+{"thought": "short reason", "action": "search|goto|click|type|fill|select|check|scroll|back|ask|answer", "n": <element number>, "text": "...", "url": "...", "remember": ["..."]}
 - search: text = what to search on the web
 - goto: url = full https address
-- click: n = element number
-- type: n = input number, text = what to type (it presses Enter after)
+- click: n = element number (links, buttons, form submit buttons)
+- type: n = input number, text = what to type, then it presses Enter (search boxes)
+- fill: n = input/textarea number, text = what to write, WITHOUT pressing Enter (form fields)
+- select: n = select number, text = the option to choose
+- check: n = checkbox/radio number
 - scroll: scroll down to see more
 - back: go back
+- ask: text = ONE short question to the user when you truly need information only the user has (e.g. which city, which date, his name for a form). The task stops and continues after he answers.
 - answer: text = the final answer for the user, with the facts you read and the page addresses you used.
-Rules: Use only facts you read in the page TEXT; never invent or use memory for facts. If pages fail to load, say you could not find it. Never enter passwords, card numbers or personal data, never pay, buy, sign up or post anything; if the task needs that, answer and explain the user must do that step himself. Finish in as few steps as you can.
-Write the final answer in this language: {lang}. If that is Pashto, write correct standard Afghan Pashto."""
+"remember" (optional, only with answer): up to 2 short lasting facts about the user that he told you in the task (e.g. "lives in Kabul"). Never passwords or private numbers.
+Rules: Use only facts you read in the page TEXT; never invent. If pages fail to load, say you could not find it.
+You MAY fill and submit normal forms (search, filters, contact/inquiry forms, comparison tools) when the task asks for it, using only information the user gave in the TASK or MEMORY.
+You must NEVER: type passwords, codes, card or bank numbers; log in to accounts; pay, buy, order, sign up, or create accounts; post publicly; send messages the user did not clearly ask for. If the task needs that, answer and explain the user must do that step himself.
+Finish in as few steps as you can.
+Write the final answer and any question in this language: {lang}. If that is Pashto, write correct standard Afghan Pashto."""
 
 def llm(messages):
     last = "no AI configured"
@@ -73,7 +83,9 @@ JS_ELEMENTS = """() => {
     const r = el.getBoundingClientRect(); if (r.width < 2 || r.height < 2 || r.bottom < 0 || r.top > innerHeight * 3) continue;
     const label = (el.innerText || el.value || el.placeholder || el.getAttribute('aria-label') || el.name || '').trim().replace(/\\s+/g, ' ').slice(0, 80);
     if (!label && el.tagName != 'INPUT' && el.tagName != 'TEXTAREA') continue;
-    el.setAttribute('data-jn', i); out.push(`[${i}] ${el.tagName.toLowerCase()}${el.type ? ':' + el.type : ''} "${label}"`); i++;
+    el.setAttribute('data-jn', i);
+    let extra = el.tagName == 'SELECT' ? ' options: ' + [...el.options].slice(0, 15).map(o => o.text.trim()).join(' | ') : '';
+    out.push(`[${i}] ${el.tagName.toLowerCase()}${el.type ? ':' + el.type : ''} "${label}"${extra}`); i++;
     if (i >= 60) break;
   } return out.join('\\n');
 }"""
@@ -94,7 +106,7 @@ async def run_task(task, lang):
         page = await b.new_page(locale="en-US", viewport={"width": 1100, "height": 900})
         page.set_default_timeout(20000)
         msgs = [{"role": "system", "content": SYSTEM.replace("{lang}", lang)}, {"role": "user", "content": "TASK: " + task + "\nThe browser is empty. Start."}]
-        answer = None
+        answer = None; question = None; remember = []
         for _ in range(MAX_STEPS):
             a = None
             for _try in range(3):
@@ -105,7 +117,11 @@ async def run_task(task, lang):
             if not a: a = {"action": "answer", "text": raw}
             act = a.get("action"); steps.append({"action": act, "thought": a.get("thought", "")[:200], "n": a.get("n"), "text": (a.get("text") or a.get("url") or "")[:200]})
             msgs.append({"role": "assistant", "content": json.dumps(a, ensure_ascii=False)})
-            if act == "answer": answer = a.get("text", ""); break
+            if act == "answer":
+                answer = a.get("text", ""); remember = a.get("remember") if isinstance(a.get("remember"), list) else []; break
+            if act == "ask":
+                question = (a.get("text") or "").strip()[:500]
+                if question: break
             try:
                 if act == "search": await page.goto("https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(a.get("text", "")), wait_until="domcontentloaded")
                 elif act == "goto":
@@ -113,10 +129,18 @@ async def run_task(task, lang):
                     if not u.startswith(("http://", "https://")): raise ValueError("bad url")
                     await page.goto(u, wait_until="domcontentloaded")
                 elif act == "click": await page.click(f"[data-jn='{int(a.get('n'))}']"); await page.wait_for_load_state("domcontentloaded")
-                elif act == "type":
-                    t = a.get("text", "")
-                    if any(w in t.lower() for w in BLOCK_WORDS): raise ValueError("refused: no private data")
-                    sel = f"[data-jn='{int(a.get('n'))}']"; await page.fill(sel, t); await page.press(sel, "Enter"); await page.wait_for_load_state("domcontentloaded")
+                elif act in ("type", "fill", "select", "check"):
+                    t = str(a.get("text", ""))
+                    sel = f"[data-jn='{int(a.get('n'))}']"
+                    meta = (await page.eval_on_selector(sel, "e => [e.type||'', e.name||'', e.id||'', e.autocomplete||''].join(' ')")).lower()
+                    if any(w in t.lower() for w in BLOCK_WORDS) or CARD_RE.search(t) or any(f in meta for f in BAD_FIELDS):
+                        steps[-1]["text"] = "[hidden]"
+                        raise ValueError("refused: passwords, codes and card/bank details are never entered")
+                    if act == "select": await page.select_option(sel, label=t)
+                    elif act == "check": await page.check(sel)
+                    else:
+                        await page.fill(sel, t)
+                        if act == "type": await page.press(sel, "Enter"); await page.wait_for_load_state("domcontentloaded")
                 elif act == "scroll": await page.mouse.wheel(0, 1600)
                 elif act == "back": await page.go_back()
                 await page.wait_for_timeout(800)
@@ -126,12 +150,13 @@ async def run_task(task, lang):
             if os.environ.get("AGENT_DEBUG"): print("OBS>>", obs[:600])
             msgs.append({"role": "user", "content": obs})
             if len(msgs) > 9: msgs = msgs[:2] + msgs[-7:]   # keep the prompt small
-        if answer is None:
+        if answer is None and not question:
             msgs.append({"role": "user", "content": "Step limit reached. Reply now with action answer. Use ONLY facts you actually read in the page TEXT above. If the pages did not load or you did not read the fact, say clearly that you could not find it. Never guess numbers."})
             raw = await asyncio.to_thread(llm, msgs); answer = (parse(raw) or {"text": raw}).get("text", "")
         try: shot = "data:image/jpeg;base64," + base64.b64encode(await page.screenshot(type="jpeg", quality=55, timeout=10000)).decode()
         except Exception: shot = ""
         url = page.url
         await b.close()
-    return {"answer": answer, "steps": steps, "screenshot": shot, "last_url": url}
+    if question: return {"question": question, "steps": steps, "screenshot": shot, "last_url": url}
+    return {"answer": answer, "steps": steps, "screenshot": shot, "last_url": url, "remember": [str(x)[:200] for x in remember[:2]]}
 
