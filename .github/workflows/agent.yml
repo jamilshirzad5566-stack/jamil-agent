@@ -10,6 +10,7 @@ permissions:
 jobs:
   run:
     runs-on: ubuntu-latest
+    container: mcr.microsoft.com/playwright/python:v1.49.1-noble   # Chromium + its libraries already inside: starts much faster
     timeout-minutes: 12
     steps:
       - name: Hide keys from the log
@@ -17,11 +18,6 @@ jobs:
           echo "::add-mask::${{ github.event.client_payload.cf_token }}"
           echo "::add-mask::${{ github.event.client_payload.cohere_key }}"
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-      - run: pip install playwright==1.49.1
-      - run: python -m playwright install --with-deps chromium
       - name: Run task
         env:
           GH_MODELS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -31,4 +27,4 @@ jobs:
           JOB_ID: ${{ github.event.client_payload.job_id }}
           TASK: ${{ github.event.client_payload.task }}
           LANG_NAME: ${{ github.event.client_payload.lang }}
-        run: python agent_cli.py
+        run: python3 agent_cli.py
