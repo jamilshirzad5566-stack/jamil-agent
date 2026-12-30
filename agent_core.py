@@ -10,8 +10,12 @@ CF_ACCOUNT = os.environ.get("CF_ACCOUNT", "")
 CF_TOKEN = os.environ.get("CF_TOKEN", "")
 COHERE_KEY = os.environ.get("COHERE_KEY", "")
 MAX_STEPS = int(os.environ.get("MAX_STEPS", "15"))
-DAILY = int(os.environ.get("AGENT_DAILY", "5"))          # tasks per user per day (free AI quota is small)
+DAILY = int(os.environ.get("AGENT_DAILY", "50"))          # tasks per user per day (free AI quota is small)
+GH_TOKEN = os.environ.get("GH_MODELS_TOKEN", "")    # the Action's own GITHUB_TOKEN (permissions: models: read) -> GitHub Models free tier
 LLMS = []
+if GH_TOKEN:   # used first so Cloudflare's shared free quota is kept for the chat
+    for m in ["openai/gpt-4.1-mini", "openai/gpt-4o-mini"]:
+        LLMS.append(("https://models.github.ai/inference/chat/completions", GH_TOKEN, m))
 if CF_TOKEN and CF_ACCOUNT:
     for m in ["@cf/openai/gpt-oss-20b", "@cf/meta/llama-4-scout-17b-16e-instruct", "@cf/openai/gpt-oss-120b"]:   # cheapest good model first, to stretch the free daily quota
         LLMS.append((f"https://api.cloudflare.com/client/v4/accounts/{CF_ACCOUNT}/ai/v1/chat/completions", CF_TOKEN, m))
