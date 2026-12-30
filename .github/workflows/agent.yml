@@ -4,6 +4,9 @@ on:
     types: [task]
 concurrency:
   group: agent-${{ github.event.client_payload.job_id }}
+permissions:
+  contents: read
+  models: read
 jobs:
   run:
     runs-on: ubuntu-latest
@@ -21,6 +24,7 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - name: Run task
         env:
+          GH_MODELS_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CF_ACCOUNT: ${{ github.event.client_payload.cf_account }}
           CF_TOKEN: ${{ github.event.client_payload.cf_token }}
           COHERE_KEY: ${{ github.event.client_payload.cohere_key }}
